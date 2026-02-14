@@ -1,0 +1,21 @@
+# Core API Framework
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+
+# Database
+sqlalchemy[asyncio]==2.0.23
+asyncpg==0.29.0
+alembic==1.12.1
+
+# Redis
+redis[hiredis]==5.0.1
+
+# Data Validation and Settings
+pydantic==2.5.0
+pydantic-settings==2.1.0
+
+# Environment and Configuration
+python-dotenv==1.0.0
+
+# Utilities
+python-multipart==0.0.6

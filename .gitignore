@@ -83,3 +83,7 @@ Thumbs.db
 # Backup files
 *.bak
 *.backup
+
+# Markdown (keep only README)
+*.md
+!README.md

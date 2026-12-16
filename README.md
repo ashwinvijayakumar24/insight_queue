@@ -97,6 +97,9 @@ A job type with no handler runs the `default` one, which echoes the payload.
 
 ## Known limits
 
+- **The Docker stack is untested since the latest fixes.** The end-to-end script
+  passes against the real API and worker code with stand-ins for Redis and
+  PostgreSQL. I have not rerun it on the full Compose setup.
 - **A crash can lose a job.** `BRPOP` removes the ID before the work is done. If
   the worker dies mid-job, the row stays `PROCESSING` and nothing picks it up.
   The fix would be a processing list with a sweeper for stale jobs.

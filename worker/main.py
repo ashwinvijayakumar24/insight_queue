@@ -7,6 +7,8 @@ import sys
 from datetime import datetime
 from typing import Optional
 
+from sqlalchemy import text
+
 from shared.database import AsyncSessionLocal, engine
 from shared.redis_client import RedisClient
 from worker.config import settings
@@ -42,7 +44,7 @@ class WorkerService:
         # Verify PostgreSQL connectivity
         try:
             async with AsyncSessionLocal() as db:
-                await db.execute("SELECT 1")
+                await db.execute(text("SELECT 1"))
             logger.info("Connected to PostgreSQL")
         except Exception as e:
             logger.error(f"Failed to connect to PostgreSQL: {e}")

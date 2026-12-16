@@ -36,7 +36,7 @@ async def main():
     job_data = {"type": "summarize", "data": {"text": "Test document for summarization."}}
     try:
         async with httpx.AsyncClient() as client:
-            response = await client.post(f"{base_url}/tasks", json=job_data)
+            response = await client.post(f"{base_url}/tasks/", json=job_data)
             assert response.status_code == 201, f"Expected 201, got {response.status_code}"
             job_id = response.json()["job_id"]
             print(f"   ✓ Job submitted: {job_id}")
@@ -80,7 +80,7 @@ async def main():
     print("\n4. Testing cache hit...")
     try:
         async with httpx.AsyncClient() as client:
-            response = await client.post(f"{base_url}/tasks", json=job_data)
+            response = await client.post(f"{base_url}/tasks/", json=job_data)
             result = response.json()
             if result.get("cached"):
                 print("   ✓ Cache hit successful")
@@ -97,7 +97,7 @@ async def main():
     print("\n5. Checking metrics...")
     try:
         async with httpx.AsyncClient() as client:
-            response = await client.get(f"{base_url}/metrics")
+            response = await client.get(f"{base_url}/metrics/")
             metrics = response.json()
             print(f"   Queue depth: {metrics['queue_depth']}")
             print(f"   Active workers: {metrics['active_workers']}")

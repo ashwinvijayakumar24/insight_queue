@@ -86,7 +86,6 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       POOL_SIZE: ${POOL_SIZE:-10}
       MAX_OVERFLOW: ${MAX_OVERFLOW:-20}
-      WORKER_ID: ${HOSTNAME}
     depends_on:
       postgres:
         condition: service_healthy
@@ -105,8 +104,9 @@ services:
         delay: 5s
         max_attempts: 3
 
-  # React Dashboard
+  # React Dashboard (placeholder, not implemented yet; only built with --profile dashboard)
   dashboard:
+    profiles: ["dashboard"]
     build:
       context: .
       dockerfile: Dockerfile.dashboard

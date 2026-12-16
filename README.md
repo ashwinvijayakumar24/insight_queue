@@ -1,173 +1,111 @@
 # InsightQueue
 
-A production-grade distributed job scheduling system built to process **500+ LLM tasks/minute** with fault-tolerant async workers, Redis-backed caching, and horizontally scalable worker pools.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
----
+A small job queue in Python. A FastAPI service accepts jobs, stores them in
+PostgreSQL and pushes their IDs onto a Redis list. Worker processes take jobs off
+the list, run them, retry the ones that fail, and save the results.
 
-## Highlights
+It is a prototype of the scheduling side of an LLM task system. The two built-in
+job handlers are mocks that sleep for a second or two, and no model is called.
+There are no benchmarks.
 
-- **500+ LLM tasks/min** throughput with async, non-blocking workers
-- **40% latency reduction** via Redis caching pipeline — 70% cache hit rate on repeated tasks
-- **Zero-loss job durability** with PostgreSQL JSONB storage, ACID guarantees, and async SQLAlchemy ORM
-- **BRPOP-based worker queue** with exponential backoff retries and graceful SIGTERM/SIGINT shutdown
-- **Horizontal scaling** via Docker Compose with Redis TTL heartbeat and live metrics monitoring
-
----
-
-## Architecture
+## How it works
 
 ```
-┌─────────────┐         ┌─────────────┐         ┌─────────────┐
-│   Dashboard │────────▶│  FastAPI    │────────▶│  PostgreSQL │
-│   (React)   │         │     API     │         │  (JSONB +   │
-└─────────────┘         └──────┬──────┘         │   ACID)     │
-                               │                └─────────────┘
-                        ┌──────▼──────┐
-                        │    Redis    │◀─── Result Cache (70% hit rate)
-                        │  Job Queue  │◀─── Worker Heartbeats (60s TTL)
-                        └──────┬──────┘
-                               │ BRPOP
-                     ┌─────────┴──────────┐
-                     │                    │
-              ┌──────▼──────┐     ┌───────▼─────┐
-              │  Worker N   │     │  Worker N+1 │
-              │ (async I/O) │     │ (async I/O) │  ← scale horizontally
-              └─────────────┘     └─────────────┘
+client ── POST /tasks/ ──> API ──> PostgreSQL   job row: payload, status, result
+                            │
+                            └────> Redis list   job ID
+                                      │ BRPOP
+                                      v
+                                    worker ──> PostgreSQL   status and result
+                                           └─> Redis        cached result, heartbeat
 ```
 
-### Job Lifecycle
+- **Status.** A job moves from `PENDING` to `PROCESSING` to `COMPLETED` or
+  `FAILED`. PostgreSQL holds the record; Redis only carries job IDs.
+- **Waiting for work.** Workers block on Redis `BRPOP`, which hands each ID to
+  exactly one worker. A worker skips any job that is not `PENDING`.
+- **Retries.** A job that raises or exceeds its timeout (300 s by default) goes
+  back on the queue after 10, 20 and then 40 seconds. After three retries it is
+  marked `FAILED` and the error is stored as its result.
+- **Result cache.** The API hashes the job type and payload with SHA-256. If the
+  same job finished in the last hour, it returns the cached result without
+  creating a new job.
+- **Heartbeats.** Each worker refreshes a Redis key every 30 seconds with a
+  60-second expiry, so a dead worker drops out of the active count by itself.
 
-```
-POST /jobs → PostgreSQL (PENDING) → Redis queue (job_id)
-    → Worker BRPOP → PROCESSING → execute handler
-    → Success: COMPLETED + cache result
-    → Failure: exponential backoff → retry (max 3) → FAILED
-```
+## Run it
 
----
-
-## Technical Design
-
-### Async Worker Queue
-Workers use Redis `BRPOP` with configurable timeout to atomically dequeue jobs without polling. Each worker runs as a single asyncio event loop — maximizing I/O concurrency without thread overhead. On shutdown (SIGTERM/SIGINT), the current job completes before the process exits.
-
-### Exponential Backoff Retries
-Failed jobs retry up to 3 times using `min(base * 2^retry, 300)` second backoff. Job status resets to `PENDING` (not stuck in `PROCESSING`) before re-queuing, preventing zombie jobs.
-
-### Redis Caching Pipeline
-Completed job results are cached in Redis with TTL. Repeated task submissions (same payload hash) resolve from cache, cutting latency by 40% and reducing PostgreSQL read load.
-
-### PostgreSQL + SQLAlchemy Async ORM
-Job metadata, payloads, and results stored as JSONB columns — flexible schema with indexed querying. `pool_pre_ping=True` and per-job session lifecycle prevent stale connection issues under load.
-
-### Heartbeat & Metrics
-Each worker writes a Redis key `worker:{id}` with 60s TTL, refreshed every 30s. Dead workers expire automatically. Live worker count is read from Redis key count — no separate health-check service needed.
-
-### Extensible Job Handlers
-Strategy pattern via decorator-based registry:
-
-```python
-from worker.processor import JobHandlerRegistry
-
-@JobHandlerRegistry.register("summarize")
-async def handle_summarize(payload: dict) -> dict:
-    # async LLM call
-    return {"summary": ...}
-```
-
----
-
-## Stack
-
-| Layer | Technology |
-|-------|-----------|
-| API | FastAPI + Uvicorn |
-| Workers | Python asyncio |
-| Queue | Redis (BRPOP) |
-| Cache | Redis (TTL-based) |
-| Database | PostgreSQL + SQLAlchemy async ORM |
-| Migrations | Alembic |
-| Frontend | React + TypeScript |
-| Orchestration | Docker Compose |
-| Testing | Pytest + E2E integration tests |
-
----
-
-## Quick Start
+You need Docker with Compose.
 
 ```bash
-# Start all services
-make up
-
-# Scale workers
-docker-compose up -d --scale worker=5
-
-# Run E2E test (submit → process → complete → cache hit)
-python tests/e2e_test.py
-
-# View worker logs
-make logs-worker
-
-# Check live queue depth
-docker-compose exec redis redis-cli LLEN insight_queue:jobs
-
-# Check active workers (heartbeat keys)
-docker-compose exec redis redis-cli KEYS "worker:*"
+make up                                        # Postgres, Redis, API, two workers
+docker-compose up -d --scale worker=5          # more workers
+make down
 ```
 
-**Services:**
-- API + Swagger docs: `http://localhost:8000/docs`
-- Dashboard: `http://localhost:3000`
-- Health: `http://localhost:8000/health`
+Submit a job, then look it up with the `job_id` that comes back:
 
----
-
-## API
-
-```
-POST   /api/v1/jobs              Submit job
-GET    /api/v1/jobs/{id}         Get job + result
-GET    /api/v1/jobs/{id}/status  Poll status
-GET    /api/v1/metrics           Queue depth, worker count, throughput
-GET    /health                   Service health
+```bash
+curl -X POST localhost:8000/tasks/ -H 'Content-Type: application/json' \
+  -d '{"type": "summarize", "data": {"text": "Some text"}}'
+curl localhost:8000/tasks/<job_id>
 ```
 
----
+With the services up, the end-to-end script submits a job, waits for it,
+checks that a repeat is served from the cache, and reads the metrics:
 
-## Project Structure
-
-```
-insight_queue/
-├── api/               # FastAPI routes, dependencies, config
-├── worker/
-│   ├── main.py        # WorkerService — lifecycle, SIGTERM handling
-│   ├── processor.py   # JobProcessor + JobHandlerRegistry
-│   └── config.py      # Pydantic settings (env-var driven)
-├── shared/
-│   ├── models.py      # SQLAlchemy JobModel (JSONB fields)
-│   ├── schemas.py     # Pydantic schemas (JobCreate, JobResponse)
-│   ├── database.py    # AsyncSessionLocal factory
-│   └── redis_client.py # Queue ops + heartbeat + cache
-├── dashboard/         # React frontend
-├── alembic/           # DB migrations
-├── tests/
-│   ├── conftest.py    # Pytest fixtures
-│   └── e2e_test.py    # Full flow validation
-├── docker-compose.yml
-└── Makefile
+```bash
+make setup                                     # creates .env and venv/ (Python 3.11)
+venv/bin/python tests/e2e_test.py
 ```
 
----
+| Endpoint | Purpose |
+|---|---|
+| `POST /tasks/` | Submit a job, or get the cached result |
+| `GET /tasks/{job_id}` | Status and result |
+| `GET /metrics/` | Queue depth, active workers, total and completed jobs |
+| `GET /health` | Confirms the API process is up |
+| `GET /docs` | Generated API documentation |
 
-## Configuration
+Settings are environment variables. [.env.example](.env.example) lists the common
+ones and [worker/config.py](worker/config.py) has the worker defaults.
 
-Key environment variables:
+## Add a job type
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `DATABASE_URL` | `postgresql+asyncpg://...` | Async Postgres DSN |
-| `REDIS_URL` | `redis://redis:6379` | Redis connection |
-| `MAX_RETRIES` | `3` | Max job retry attempts |
-| `WORKER_TIMEOUT` | `300` | Job execution timeout (s) |
-| `ENABLE_HEARTBEAT` | `true` | Toggle worker heartbeat |
-| `LOG_LEVEL` | `INFO` | Logging verbosity |
+Register an async function in [worker/processor.py](worker/processor.py):
+
+```python
+@JobHandlerRegistry.register("word_count")
+async def handle_word_count(payload_data):
+    return {"words": len(payload_data["text"].split())}
+```
+
+A job type with no handler runs the `default` one, which echoes the payload.
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| [api/](api) | FastAPI app and routes |
+| [worker/](worker) | Worker loop, heartbeat, handlers, retry logic |
+| [shared/](shared) | Database model, schemas, Redis client |
+| [tests/](tests) | End-to-end script; there are no unit tests yet |
+| [alembic/](alembic) | Migration scaffolding with no migrations; the API creates the table at startup |
+| [dashboard/](dashboard) | Empty React placeholder, not built by default |
+
+## Known limits
+
+- **A crash can lose a job.** `BRPOP` removes the ID before the work is done. If
+  the worker dies mid-job, the row stays `PROCESSING` and nothing picks it up.
+  The fix would be a processing list with a sweeper for stale jobs.
+- **Submission has a race.** The API pushes the ID to Redis just before it commits
+  the row. A fast worker can look for the row too early and drop the job.
+- **One job at a time per worker.** `WORKER_CONCURRENCY` is defined but unused,
+  and a worker also sleeps through the retry delay of a failed job. Adding
+  workers is the only way to run more jobs at once.
+- **Slow shutdown.** On SIGTERM a worker finishes its current job, but the
+  heartbeat loop can take up to 30 seconds to notice. Docker's default is to kill
+  the container after 10.
+- **Local use only.** There is no authentication, and CORS allows every origin.
